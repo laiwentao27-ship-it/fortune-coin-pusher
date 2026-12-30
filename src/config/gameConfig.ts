@@ -59,9 +59,12 @@ export const GAME_CONFIG = {
   /** 每 1000 积分升 1 级 */
   scorePerLevel: 1000,
 
-  /** 台面金币上限 / 开局预铺金币数 */
+  /** 台面金币上限 / 开局预铺金币数（正常画质） */
   maxCoins: 220,
   initialCoinsOnTable: 120,
+
+  /** 画质档位对应的台面金币上限：流畅 120 / 正常 220 / 高清 320 */
+  qualityCoinCaps: { smooth: 120, normal: 220, hd: 320 } as const,
 
   /** 存档版本号 */
   saveVersion: 1,

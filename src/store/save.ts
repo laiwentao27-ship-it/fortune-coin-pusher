@@ -1,4 +1,6 @@
 import { GAME_CONFIG } from '../config/gameConfig';
+import { freshTaskState, type DailyTaskState } from '../systems/tasks';
+import { todayStr } from '../systems/checkin';
 
 export const SAVE_KEY = `fortune-coin-pusher-save-v${GAME_CONFIG.saveVersion}`;
 const BACKUP_KEY = `${SAVE_KEY}-backup`;
@@ -10,25 +12,37 @@ export interface SaveData {
   energy: number;
   screenProgress: number;
   giftProgress: number;
-  /** 图鉴：已收集过的特殊物品 id，如 gold / silver / green / gift */
+  /** 图鉴：已收集过的特殊物品 id，如 gold / silver / green / gift / golden */
   collection: string[];
-  /** 成就占位：后续扩展 */
+  /** 成就：已达成（且已领取奖励）的成就 id */
   achievements: string[];
-  /** 任务占位：后续扩展 */
-  missions: string[];
+  /** 每日任务状态（日期不符时按当天重置） */
+  tasks: DailyTaskState;
   settings: {
     sound: boolean;
-    /** normal 流畅 | smooth 流畅（低画质）| hd 高清 */
+    music: boolean;
+    /** 音量 0–1 */
+    volume: number;
+    /** smooth 流畅（低画质）| normal 正常 | hd 高清 */
     quality: 'normal' | 'smooth' | 'hd';
   };
-  /** 上次签到日期 yyyy-mm-dd（本地日期记录，后续扩展签到奖励） */
+  /** 上次签到日期 yyyy-mm-dd（本地日期） */
   lastSignInDate: string | null;
+  /** 连续签到天数 */
+  signInStreak: number;
   lastFreeSupplyAt: number;
   lastAdSupplyAt: number;
   stats: {
     totalIn: number;
     totalOut: number;
     bestScore: number;
+    /** 累计掉落金币数（含礼盒） */
+    totalDrops: number;
+    /** 历史最高连击 */
+    bestCombo: number;
+    shakesUsed: number;
+    towersUsed: number;
+    giftsCollected: number;
   };
 }
 
@@ -42,12 +56,22 @@ export function freshSave(): SaveData {
     giftProgress: 0,
     collection: ['gold'],
     achievements: [],
-    missions: [],
-    settings: { sound: true, quality: 'normal' },
+    tasks: freshTaskState(todayStr()),
+    settings: { sound: true, music: true, volume: 0.8, quality: 'normal' },
     lastSignInDate: null,
+    signInStreak: 0,
     lastFreeSupplyAt: 0,
     lastAdSupplyAt: 0,
-    stats: { totalIn: 0, totalOut: 0, bestScore: 0 },
+    stats: {
+      totalIn: 0,
+      totalOut: 0,
+      bestScore: 0,
+      totalDrops: 0,
+      bestCombo: 0,
+      shakesUsed: 0,
+      towersUsed: 0,
+      giftsCollected: 0,
+    },
   };
 }
 
@@ -69,15 +93,29 @@ function isValidSave(v: unknown): v is SaveData {
   );
 }
 
-/** 加载存档：版本不符或损坏时，备份旧数据后返回新手存档。 */
+/**
+ * 加载存档：版本不符或损坏时，备份旧数据后返回新手存档。
+ * 新字段一律有默认值：旧存档（缺字段）与 freshSave 合并后正常读取。
+ */
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return freshSave();
     const parsed: unknown = JSON.parse(raw);
     if (isValidSave(parsed)) {
-      // 补齐可能缺失的字段，做一次防御性合并
-      return { ...freshSave(), ...parsed, settings: { ...freshSave().settings, ...parsed.settings }, stats: { ...freshSave().stats, ...parsed.stats } };
+      // 补齐可能缺失的字段，做一次防御性合并（旧存档迁移）
+      const merged: SaveData = {
+        ...freshSave(),
+        ...parsed,
+        settings: { ...freshSave().settings, ...parsed.settings },
+        stats: { ...freshSave().stats, ...parsed.stats },
+        // 旧存档的 missions 占位字段已废弃，不再保留
+        tasks:
+          parsed.tasks && typeof parsed.tasks === 'object' && typeof parsed.tasks.date === 'string'
+            ? { ...freshTaskState(todayStr()), ...parsed.tasks }
+            : freshTaskState(todayStr()),
+      };
+      return merged;
     }
     localStorage.setItem(BACKUP_KEY, raw);
     return freshSave();

@@ -19,6 +19,8 @@ export interface GameEvents {
   onCollect: (kind: CoinKind | 'gift') => void;
   onLose: () => void;
   onGiftSpawned: () => void;
+  /** 金币碰撞：strength 0–1（按撞击速度分层，音效层节流） */
+  onCollision?: (strength: number) => void;
 }
 
 interface CoinSlot {
@@ -30,6 +32,8 @@ interface CoinSlot {
 const FRONT_EDGE_Z = 4.7;
 const SIDE_LIMIT_X = 5.2;
 const FALL_LIMIT_Y = -2.5;
+/** InstancedMesh 物理池容量：取最高画质档上限，高清 320 枚。 */
+const MAX_COIN_CAPACITY = 320;
 
 /** 推币机引擎：Rapier 物理世界 + Three.js 渲染，金币用 InstancedMesh + 对象池。 */
 export class CoinPusherEngine {
@@ -44,6 +48,10 @@ export class CoinPusherEngine {
   private coinMesh!: THREE.InstancedMesh;
   private slots: CoinSlot[] = [];
   private freeSlots: number[] = [];
+  private prevSpeed: number[] = [];
+  private activeCount = 0;
+  /** 当前画质档的台面金币上限（流畅 120 / 正常 220 / 高清 320） */
+  private coinCap: number = GAME_CONFIG.maxCoins;
   private giftBody: RAPIER.RigidBody | null = null;
   private giftMesh: THREE.Mesh | null = null;
   private raf = 0;
@@ -129,14 +137,15 @@ export class CoinPusherEngine {
       metalness: 0.85,
       roughness: 0.32,
     });
-    this.coinMesh = new THREE.InstancedMesh(geo, mat, GAME_CONFIG.maxCoins);
+    this.coinMesh = new THREE.InstancedMesh(geo, mat, MAX_COIN_CAPACITY);
     this.coinMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.coinMesh.castShadow = true;
     this.coinMesh.receiveShadow = true;
     this.scene.add(this.coinMesh);
-    for (let i = 0; i < GAME_CONFIG.maxCoins; i++) {
+    for (let i = 0; i < MAX_COIN_CAPACITY; i++) {
       this.slots.push({ body: null, kind: 'gold', active: false });
       this.freeSlots.push(i);
+      this.prevSpeed.push(0);
       this.hideInstance(i);
       this.coinMesh.setColorAt(i, this.tmpColor.setHex(0xffffff));
     }
@@ -186,6 +195,7 @@ export class CoinPusherEngine {
     for (let i = 0; i < Math.min(steps, 3); i++) this.world.step();
 
     this.syncInstances();
+    this.detectCollisions();
     this.checkDrops();
   }
 
@@ -202,6 +212,27 @@ export class CoinPusherEngine {
       this.coinMesh.setMatrixAt(i, this.dummy.matrix);
     }
     this.coinMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * 碰撞检测（近似）：金币线速度骤降即视为一次撞击，按撞击前速度分层上报。
+   * 每帧最多上报一次最强撞击，音效层另有 70ms 节流。
+   */
+  private detectCollisions(): void {
+    if (!this.events.onCollision) return;
+    let best = 0;
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (!slot.active || !slot.body) continue;
+      const v = slot.body.linvel();
+      const speed = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+      const prev = this.prevSpeed[i];
+      if (prev > 3 && speed < prev * 0.45) {
+        best = Math.max(best, Math.min(1, prev / 8));
+      }
+      this.prevSpeed[i] = speed;
+    }
+    if (best > 0) this.events.onCollision(best);
   }
 
   private checkDrops(): void {
@@ -240,11 +271,14 @@ export class CoinPusherEngine {
     if (slot.body) this.world.removeRigidBody(slot.body);
     slot.body = null;
     slot.active = false;
+    this.prevSpeed[i] = 0;
+    this.activeCount = Math.max(0, this.activeCount - 1);
     this.hideInstance(i);
     this.freeSlots.push(i);
   }
 
   private spawnCoinAt(x: number, y: number, z: number, kind: CoinKind, yaw = 0): boolean {
+    if (this.activeCount >= this.coinCap) return false;
     const idx = this.freeSlots.pop();
     if (idx === undefined) return false;
     const half = Math.sin(yaw / 2);
@@ -264,6 +298,8 @@ export class CoinPusherEngine {
       body,
     );
     this.slots[idx] = { body, kind, active: true };
+    this.prevSpeed[idx] = 0;
+    this.activeCount += 1;
     this.coinMesh.setColorAt(idx, this.tmpColor.setHex(COIN_COLORS[kind]));
     if (this.coinMesh.instanceColor) this.coinMesh.instanceColor.needsUpdate = true;
     return true;
@@ -276,12 +312,16 @@ export class CoinPusherEngine {
     return this.spawnCoinAt(x, 4.2, -2.8 + (Math.random() - 0.5) * 0.3, rollCoinKind(GAME_CONFIG.specialCoinChance), Math.random() * Math.PI * 2);
   }
 
-  /** 震台：对全部金币施加随机水平冲量 + 抖动动画 */
+  /** 震台：对全部金币施加随机水平冲量 + 抖动动画；同时给礼盒一个向前冲量，避免礼盒卡在推板够不到的区域 */
   shake(): void {
     this.shakeUntil = performance.now() + 600;
     for (const slot of this.slots) {
       if (!slot.active || !slot.body) continue;
       slot.body.applyImpulse({ x: (Math.random() - 0.5) * 1.6, y: 0.5, z: (Math.random() - 0.5) * 1.6 }, true);
+    }
+    if (this.giftBody) {
+      // 礼盒向前抛：震台的意义就是把卡住的礼盒震下来，冲量要足以让它向前滑 1–2 米
+      this.giftBody.applyImpulse({ x: (Math.random() - 0.5) * 0.8, y: 1.0, z: 2.5 + Math.random() * 1.0 }, true);
     }
   }
 
@@ -302,7 +342,7 @@ export class CoinPusherEngine {
       RAPIER.RigidBodyDesc.dynamic().setTranslation(x, 3.5, -2.5).setLinearDamping(0.2).setAngularDamping(1.0),
     );
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.45, 0.45, 0.45).setFriction(0.7).setRestitution(0.1),
+      RAPIER.ColliderDesc.cuboid(0.45, 0.45, 0.45).setFriction(0.3).setRestitution(0.1),
       body,
     );
     const mesh = new THREE.Mesh(
@@ -359,6 +399,7 @@ export class CoinPusherEngine {
   }
 
   setQuality(q: 'normal' | 'smooth' | 'hd'): void {
+    this.coinCap = GAME_CONFIG.qualityCoinCaps[q];
     if (q === 'smooth') {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
@@ -370,11 +411,22 @@ export class CoinPusherEngine {
   }
 
   activeCoinCount(): number {
-    return this.slots.filter((s) => s.active).length;
+    return this.activeCount;
+  }
+
+  coinCapLimit(): number {
+    return this.coinCap;
   }
 
   hasGift(): boolean {
     return this.giftBody !== null;
+  }
+
+  /** 礼盒当前位置（测试探针；无礼盒时返回 null） */
+  giftPosition(): { x: number; y: number; z: number } | null {
+    if (!this.giftBody) return null;
+    const p = this.giftBody.translation();
+    return { x: p.x, y: p.y, z: p.z };
   }
 
   private resize(): void {

@@ -192,3 +192,72 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   .coin-btn { font-size: 15px; }
   .tool-btn { font-size: 17px; }
 }
+
+/* ---- 第五阶段新增：成就 / 任务 / 签到 / 视觉反馈 ---- */
+.progress-row { margin-top: 8px; }
+.misc-row { flex-wrap: wrap; }
+.misc-row .btn { flex: 1 1 30%; }
+.volume-ctl {
+  flex: 1 1 45%; display: flex; align-items: center; gap: 8px;
+  font-size: 14px; font-weight: 700; color: #eaf1ff;
+  background: linear-gradient(180deg, #2b3f6e, #16223f);
+  border: 1px solid #3d548c; border-radius: 12px; padding: 6px 10px;
+}
+.volume-ctl input[type="range"] { flex: 1; accent-color: #ffb31a; height: 24px; cursor: pointer; }
+
+/* 金币掉落金色粒子 */
+.burst { position: absolute; left: 50%; bottom: 70px; width: 0; height: 0; pointer-events: none; z-index: 5; }
+.burst-particle {
+  position: absolute; left: -4px; top: -4px; width: 8px; height: 8px; border-radius: 50%;
+  background: radial-gradient(circle, #fff3b0 0%, #ffd94a 45%, #ff9f1a 100%);
+  box-shadow: 0 0 10px rgba(255, 201, 60, 0.9);
+  animation: burst-fly 0.7s ease-out forwards;
+}
+@keyframes burst-fly {
+  from { opacity: 1; transform: translate(0, 0) scale(1); }
+  to { opacity: 0; transform: translate(var(--tx, 0px), var(--ty, -40px)) scale(0.3); }
+}
+
+/* 连击倍率跳动 */
+.combo-pop { display: inline-block; animation: combo-pop 0.25s ease; }
+@keyframes combo-pop {
+  0% { transform: scale(1.6); color: #ffd94a; }
+  100% { transform: scale(1); }
+}
+
+/* 成就 / 任务列表 */
+.ach-list { display: flex; flex-direction: column; gap: 10px; }
+.ach-item {
+  background: #101c38; border: 1px solid #2b3f6e; border-radius: 12px; padding: 10px 12px;
+}
+.ach-item.done { border-color: #8a6d1a; background: linear-gradient(180deg, #241d00, #101c38); }
+.ach-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ach-name { font-weight: 800; color: #fff; font-size: 15px; }
+.ach-reward { font-size: 13px; color: #ffb31a; font-weight: 700; white-space: nowrap; }
+.ach-desc { font-size: 13px; color: #9db1d8; margin-top: 2px; }
+.ach-track { height: 8px; background: #0d1730; border: 1px solid #22345f; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+.ach-fill { height: 100%; background: linear-gradient(90deg, #19c8a8, #35f2d8); border-radius: 999px; transition: width 0.25s ease; }
+.ach-progress { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #aebadb; margin-top: 6px; }
+.claimed-tag { color: #8fa0c2; }
+.claimed-tag.hot { color: #35f2d8; font-weight: 800; }
+.claim-btn {
+  margin-left: auto; padding: 6px 14px; font-size: 14px; font-weight: 800; color: #241d00;
+  background: linear-gradient(180deg, #ffd94a, #ffb31a); border: none; border-radius: 999px; cursor: pointer;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.4); transition: transform 0.06s ease, filter 0.15s ease;
+}
+.claim-btn:active:not(:disabled) { transform: translateY(1px) scale(0.97); filter: brightness(1.15); }
+.claim-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.claim-btn.big { display: block; width: 100%; margin-top: 12px; padding: 12px; font-size: 16px; }
+
+/* 签到 */
+.checkin-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.checkin-day {
+  background: #101c38; border: 1px solid #2b3f6e; border-radius: 10px;
+  padding: 8px 4px; text-align: center; font-size: 12px;
+}
+.checkin-day.today { border-color: #ffb31a; box-shadow: 0 0 10px rgba(255, 179, 26, 0.4); }
+.checkin-day.passed { opacity: 0.6; }
+.checkin-day-num { font-weight: 800; color: #eaf1ff; }
+.checkin-reward { color: #ffb31a; font-weight: 700; margin-top: 2px; }
+.checkin-special { color: #35f2d8; font-size: 11px; margin-top: 2px; }
+.checkin-today-tag { color: #35f2d8; font-weight: 800; margin-top: 2px; }

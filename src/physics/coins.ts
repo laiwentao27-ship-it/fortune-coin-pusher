@@ -56,7 +56,9 @@ export function towerCoinPositions(): Array<{ x: number; y: number; z: number }>
   ];
   layers.forEach((cells, li) => {
     for (const [dx, dz] of cells) {
-      pos.push({ x: base.x + dx, y: 0.06 + li * 0.1, z: base.z + dz });
+      // 坐标取 2 位小数：避免 -2.2 + -0.45 的浮点误差（-2.6500000000000004）越过边界判定
+      const r2 = (n: number): number => Math.round(n * 100) / 100;
+      pos.push({ x: r2(base.x + dx), y: 0.06 + li * 0.1, z: r2(base.z + dz) });
     }
   });
   return pos;

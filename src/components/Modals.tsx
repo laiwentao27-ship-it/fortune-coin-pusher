@@ -27,6 +27,7 @@ export function HowToModal({ onClose }: { onClose: () => void }) {
         <li>电子屏进度满 500 奖励 +200 币；礼盒进度满 300 生成礼盒，推下来 +150 币并记入图鉴。</li>
         <li>约 3% 概率掉落银色 / 绿色幸运币，积分 5 倍。</li>
         <li>能量每掉 5 枚 +1：震台（50 能量）震落金币，召唤币塔（100 能量）生成一座币塔。</li>
+        <li>每天签到、完成每日任务、达成成就都能领金币奖励，奖励直接进余额。</li>
       </ol>
     </Modal>
   );
@@ -37,9 +38,18 @@ const COLLECTION_ITEMS = [
   { id: 'silver', name: '银币', desc: '幸运币之一，掉落得 5 倍积分。', color: '#d7dee8' },
   { id: 'green', name: '幸运币', desc: '绿色幸运币，掉落得 5 倍积分。', color: '#39d98a' },
   { id: 'gift', name: '礼盒', desc: '礼盒进度满 300 生成，推下台面 +150 币。', color: '#ff7a1a' },
+  { id: 'golden', name: '七日金币', desc: '连续签到 7 天获得的特殊金币，闪耀着七日坚持的光芒。', color: '#ffd700' },
 ];
 
-export function CollectionModal({ collected, onClose }: { collected: string[]; onClose: () => void }) {
+export function CollectionModal({
+  collected,
+  giftCount = 0,
+  onClose,
+}: {
+  collected: string[];
+  giftCount?: number;
+  onClose: () => void;
+}) {
   return (
     <Modal title="图鉴" onClose={onClose}>
       <div className="collection">
@@ -51,6 +61,7 @@ export function CollectionModal({ collected, onClose }: { collected: string[]; o
               <div>
                 <div className="collection-name">
                   {item.name} {got ? '· 已收集' : '· 未收集'}
+                  {item.id === 'gift' && got ? ` · 已收集 ${giftCount} 个` : ''}
                 </div>
                 <div className="collection-desc">{item.desc}</div>
               </div>

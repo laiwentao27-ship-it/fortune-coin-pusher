@@ -5,12 +5,33 @@ import { loadSave, persistSave, resetSave, type SaveData } from './store/save';
 import { comboMultiplier, levelFromScore } from './systems/economy';
 import { formatCountdown, formatDropPosition, formatScore } from './utils/format';
 import { sound } from './audio/audio';
+import { ACHIEVEMENTS, grantAchievements } from './systems/achievements';
+import { freshTaskState, taskById, tasksForDate, type TaskMetric } from './systems/tasks';
+import { GOLDEN_COIN_ID, nextStreak, previewCheckin, todayStr } from './systems/checkin';
 import { CollectionModal, HowToModal, RulesModal } from './components/Modals';
+import { AchievementsModal, CheckinModal, TasksModal } from './components/ProgressModals';
 
-type ModalKind = 'howto' | 'collection' | 'rules' | null;
+type ModalKind = 'howto' | 'collection' | 'rules' | 'achievements' | 'tasks' | 'checkin' | null;
 
 function addUnique(list: string[], id: string): string[] {
   return list.includes(id) ? list : [...list, id];
+}
+
+/** 成就检查：返回带奖励的新存档与新达成 id；调用方负责 Toast 与音效。 */
+function grantWithReward(base: SaveData): { save: SaveData; unlocked: string[]; reward: number } {
+  const { save, unlocked } = grantAchievements(base);
+  const reward = unlocked.reduce((sum, id) => {
+    const def = ACHIEVEMENTS.find((d) => d.id === id);
+    return sum + (def ? def.reward : 0);
+  }, 0);
+  return { save, unlocked, reward };
+}
+
+function achievementToast(unlocked: string[], reward: number): string {
+  const names = unlocked
+    .map((id) => ACHIEVEMENTS.find((d) => d.id === id)?.name ?? id)
+    .join('、');
+  return `🏆 成就达成：${names} +${reward} 币`;
 }
 
 export default function App() {
@@ -28,6 +49,7 @@ export default function App() {
   const [now, setNow] = useState(() => Date.now());
   const [engineReady, setEngineReady] = useState(false);
   const [engineError, setEngineError] = useState(false);
+  const [burst, setBurst] = useState<{ id: number; seed: number } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<CoinPusherEngine | null>(null);
@@ -58,6 +80,33 @@ export default function App() {
     applySave(fn(saveRef.current));
   };
 
+  /** 每日任务进度推进（combo 用最高值，其余累计）。 */
+  const bumpTask = (metric: TaskMetric, amount: number) => {
+    const today = todayStr();
+    updateSave((s) => {
+      const state = s.tasks.date === today ? s.tasks : freshTaskState(today);
+      const progress = { ...state.progress };
+      for (const def of tasksForDate(today)) {
+        if (def.metric !== metric) continue;
+        progress[def.id] = def.isMax
+          ? Math.max(progress[def.id] ?? 0, amount)
+          : (progress[def.id] ?? 0) + amount;
+      }
+      return { ...s, tasks: { date: today, progress, claimed: [...state.claimed] } };
+    });
+  };
+
+  /** 成就结算：有新成就时播放音效；Toast 延迟 2.7 秒弹出，避免覆盖当前的操作提示。 */
+  const settleAchievements = (base: SaveData): SaveData => {
+    const { save: next, unlocked, reward } = grantWithReward(base);
+    if (unlocked.length > 0) {
+      sound.achievement();
+      const msg = achievementToast(unlocked, reward);
+      window.setTimeout(() => showToast(msg), 2700);
+    }
+    return next;
+  };
+
   // ---- 掉币结算（由引擎回调触发） ----
   const handleCollect = (kind: CoinKind | 'gift') => {
     const nowMs = Date.now();
@@ -67,6 +116,8 @@ export default function App() {
     const m = comboMultiplier(c.count);
     setCombo(c.count);
     setMult(m);
+    setBurst({ id: nowMs, seed: Math.random() });
+    if (c.count >= 5) sound.combo(c.count);
 
     const prev = saveRef.current;
     const next: SaveData = {
@@ -80,9 +131,10 @@ export default function App() {
       coins = GAME_CONFIG.giftReward;
       score = 50 * m;
       next.collection = addUnique(next.collection, 'gift');
+      next.stats.giftsCollected += 1;
       setGiftOnTable(false);
       showToast(`礼盒掉落！+${coins} 币`);
-      sound.reward();
+      sound.gift();
     } else if (kind === 'gold') {
       coins = GAME_CONFIG.coinsPerDrop * m;
       score = GAME_CONFIG.scorePerDrop * m;
@@ -96,6 +148,8 @@ export default function App() {
     next.balance += coins;
     next.score += score;
     next.stats.totalOut += coins;
+    next.stats.totalDrops += 1;
+    next.stats.bestCombo = Math.max(next.stats.bestCombo, c.count);
     next.stats.bestScore = Math.max(next.stats.bestScore, next.score);
 
     dropsSinceEnergyRef.current += 1;
@@ -118,11 +172,12 @@ export default function App() {
       next.giftProgress = 0;
       giftSpawned = true;
     }
-    applySave(next);
+    const settled = settleAchievements(next);
+    applySave(settled);
 
     const engine = engineRef.current;
     if (engine) {
-      engine.setDisplay(next.screenProgress);
+      engine.setDisplay(settled.screenProgress);
       if (screenRewarded) {
         engine.flashDisplay();
         showToast(`电子屏奖励 +${GAME_CONFIG.screenReward} 币`);
@@ -134,6 +189,9 @@ export default function App() {
       }
     }
     if (kind === 'gold') sound.coin();
+    bumpTask('drops', 1);
+    bumpTask('score', score);
+    bumpTask('combo', c.count);
   };
 
   // ---- 引擎初始化（仅一次） ----
@@ -142,12 +200,15 @@ export default function App() {
     if (!container) return;
     let cancelled = false;
     sound.setEnabled(saveRef.current.settings.sound);
+    sound.setMusicEnabled(saveRef.current.settings.music);
+    sound.setVolume(saveRef.current.settings.volume);
     CoinPusherEngine.create(container, {
       onCollect: (kind) => handleCollect(kind),
       onLose: () => {
         /* 左右边缘掉出：不计分 */
       },
       onGiftSpawned: () => setGiftOnTable(true),
+      onCollision: (strength) => sound.collision(strength),
     })
       .then((engine) => {
         if (cancelled) {
@@ -157,6 +218,8 @@ export default function App() {
         engineRef.current = engine;
         engine.setDisplay(saveRef.current.screenProgress);
         engine.setQuality(saveRef.current.settings.quality);
+        // 测试探针（无 UI 影响）：供 E2E 读取台面金币数 / 礼盒状态
+        (window as unknown as { __coinPusherEngine?: CoinPusherEngine }).__coinPusherEngine = engine;
         setEngineReady(true);
       })
       .catch((err) => {
@@ -172,7 +235,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- 每秒时钟：倒计时、连击过期、签到日期记录 ----
+  // ---- 首次用户交互后初始化音频（浏览器自动播放策略） ----
+  useEffect(() => {
+    const unlock = () => sound.unlock();
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // ---- 每秒时钟：倒计时、连击过期、跨天任务重置 ----
   useEffect(() => {
     const t = window.setInterval(() => {
       setNow(Date.now());
@@ -182,16 +256,22 @@ export default function App() {
         setCombo(0);
         setMult(1);
       }
+      const today = todayStr();
+      if (saveRef.current.tasks.date !== today) {
+        updateSave((s) => ({ ...s, tasks: freshTaskState(today) }));
+      }
     }, 500);
     return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 签到：本地日期记录（后续扩展签到奖励）
+  // 签到：当天未签到时，首次打开自动弹出签到窗口
   useEffect(() => {
-    const today = new Date().toISOString().slice(0, 10);
-    if (saveRef.current.lastSignInDate !== today) {
-      updateSave((s) => ({ ...s, lastSignInDate: today }));
+    if (saveRef.current.lastSignInDate !== todayStr()) {
+      const t = window.setTimeout(() => setModal('checkin'), 900);
+      return () => window.clearTimeout(t);
     }
+    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -258,6 +338,7 @@ export default function App() {
     }));
     pendingRef.current += n;
     setPending(pendingRef.current);
+    bumpTask('dropIn', n);
     sound.click();
   };
 
@@ -269,12 +350,14 @@ export default function App() {
     autoDropRef.current = !autoDropRef.current;
     setAutoDrop(autoDropRef.current);
     showToast(autoDropRef.current ? '自动投币已开启' : '自动投币已停止');
+    sound.click();
   };
 
   const toggleAutoAim = () => {
     autoAimRef.current = !autoAimRef.current;
     setAutoAim(autoAimRef.current);
     showToast(autoAimRef.current ? '自动瞄准已开启：滑块自动扫动' : '自动瞄准已关闭');
+    sound.click();
   };
 
   const togglePause = () => {
@@ -283,6 +366,7 @@ export default function App() {
     setPaused(next);
     engineRef.current?.setPaused(next);
     showToast(next ? '已暂停' : '继续运行');
+    sound.click();
   };
 
   const doShake = () => {
@@ -295,11 +379,17 @@ export default function App() {
       showToast(`震台冷却中，剩余 ${formatCountdown((shakeReadyAtRef.current - Date.now()) / 1000)}`);
       return;
     }
-    updateSave((prev) => ({ ...prev, energy: prev.energy - GAME_CONFIG.shakeCost }));
+    updateSave((prev) => ({
+      ...prev,
+      energy: prev.energy - GAME_CONFIG.shakeCost,
+      stats: { ...prev.stats, shakesUsed: prev.stats.shakesUsed + 1 },
+    }));
     shakeReadyAtRef.current = Date.now() + GAME_CONFIG.shakeCooldownSec * 1000;
     engineRef.current?.shake();
     sound.shake();
     showToast('震台启动！');
+    bumpTask('shake', 1);
+    updateSave((prev) => settleAchievements(prev));
   };
 
   const doTower = () => {
@@ -312,10 +402,17 @@ export default function App() {
       showToast(`召唤币塔冷却中，剩余 ${formatCountdown((towerReadyAtRef.current - Date.now()) / 1000)}`);
       return;
     }
-    updateSave((prev) => ({ ...prev, energy: prev.energy - GAME_CONFIG.towerCost }));
+    updateSave((prev) => ({
+      ...prev,
+      energy: prev.energy - GAME_CONFIG.towerCost,
+      stats: { ...prev.stats, towersUsed: prev.stats.towersUsed + 1 },
+    }));
     towerReadyAtRef.current = Date.now() + GAME_CONFIG.towerCooldownSec * 1000;
-    engineRef.current?.summonTower();
-    showToast('币塔已召唤！');
+    const ok = engineRef.current?.summonTower();
+    sound.reward();
+    showToast(ok === false ? '币塔召唤失败：台面已满' : '币塔已召唤！');
+    bumpTask('tower', 1);
+    updateSave((prev) => settleAchievements(prev));
   };
 
   const claimFreeSupply = () => {
@@ -334,6 +431,7 @@ export default function App() {
       balance: prev.balance + GAME_CONFIG.freeSupplyCoins,
       lastFreeSupplyAt: Date.now(),
     }));
+    sound.reward();
     showToast(`免费补给 +${GAME_CONFIG.freeSupplyCoins} 币`);
   };
 
@@ -349,7 +447,52 @@ export default function App() {
       balance: prev.balance + GAME_CONFIG.adSupplyCoins,
       lastAdSupplyAt: Date.now(),
     }));
+    sound.reward();
     showToast(`广告补给（模拟）+${GAME_CONFIG.adSupplyCoins} 币`);
+  };
+
+  const claimTask = (taskId: string) => {
+    const today = todayStr();
+    const def = taskById(taskId);
+    if (!def) return;
+    const s = saveRef.current;
+    const state = s.tasks.date === today ? s.tasks : freshTaskState(today);
+    const current = state.progress[taskId] ?? 0;
+    if (current < def.target || state.claimed.includes(taskId)) return;
+    updateSave((prev) => ({
+      ...prev,
+      balance: prev.balance + def.reward,
+      stats: { ...prev.stats, totalOut: prev.stats.totalOut + def.reward },
+      tasks: { ...state, claimed: [...state.claimed, taskId] },
+    }));
+    sound.reward();
+    showToast(`任务完成：${def.name} +${def.reward} 币`);
+  };
+
+  const claimCheckin = () => {
+    const today = todayStr();
+    const s = saveRef.current;
+    const preview = previewCheckin(s.lastSignInDate, s.signInStreak, today);
+    if (preview.alreadySigned) return;
+    const streak = nextStreak(s.lastSignInDate, s.signInStreak, today);
+    let next: SaveData = {
+      ...s,
+      balance: s.balance + preview.reward,
+      stats: { ...s.stats, totalOut: s.stats.totalOut + preview.reward },
+      lastSignInDate: today,
+      signInStreak: streak,
+    };
+    if (preview.isDay7) {
+      next = { ...next, collection: addUnique(next.collection, GOLDEN_COIN_ID) };
+    }
+    const settled = settleAchievements(next);
+    applySave(settled);
+    sound.gift();
+    showToast(
+      preview.isDay7
+        ? `签到第 7 天！+${preview.reward} 币，获得特殊金币「七日金币」`
+        : `签到成功 +${preview.reward} 币（连续 ${streak} 天）`,
+    );
   };
 
   const cycleQuality = () => {
@@ -358,14 +501,29 @@ export default function App() {
     const next = order[(order.indexOf(saveRef.current.settings.quality) + 1) % order.length];
     updateSave((s) => ({ ...s, settings: { ...s.settings, quality: next } }));
     engineRef.current?.setQuality(next);
-    showToast(`画面已切换为${labels[next]}`);
+    showToast(`画面已切换为${labels[next]}（金币上限 ${GAME_CONFIG.qualityCoinCaps[next]}）`);
+    sound.click();
   };
 
   const toggleSound = () => {
     const next = !saveRef.current.settings.sound;
     updateSave((s) => ({ ...s, settings: { ...s.settings, sound: next } }));
     sound.setEnabled(next);
+    if (next) sound.unlock();
     showToast(next ? '声音已开启' : '声音已关闭');
+  };
+
+  const toggleMusic = () => {
+    const next = !saveRef.current.settings.music;
+    updateSave((s) => ({ ...s, settings: { ...s.settings, music: next } }));
+    sound.setMusicEnabled(next);
+    if (next) sound.unlock();
+    showToast(next ? '背景音乐已开启' : '背景音乐已关闭');
+  };
+
+  const onVolumeChange = (v: number) => {
+    updateSave((s) => ({ ...s, settings: { ...s.settings, volume: v } }));
+    sound.setVolume(v);
   };
 
   const handleResetSave = () => {
@@ -376,9 +534,14 @@ export default function App() {
     setCombo(0);
     setMult(1);
     setGiftOnTable(false);
+    setBurst(null);
     pendingRef.current = 0;
     setPending(0);
     engineRef.current?.setDisplay(0);
+    engineRef.current?.setQuality(fresh.settings.quality);
+    sound.setEnabled(fresh.settings.sound);
+    sound.setMusicEnabled(fresh.settings.music);
+    sound.setVolume(fresh.settings.volume);
     showToast('存档已重置');
   };
 
@@ -396,6 +559,12 @@ export default function App() {
   const adRemain = Math.max(0, GAME_CONFIG.adSupplyCooldownSec - (now - save.lastAdSupplyAt) / 1000);
   const qualityLabel = { normal: '正常', smooth: '流畅', hd: '高清' }[save.settings.quality];
   const level = levelFromScore(save.score);
+  const today = todayStr();
+  const taskState = save.tasks.date === today ? save.tasks : freshTaskState(today);
+  const claimableTasks = tasksForDate(today).filter(
+    (t) => (taskState.progress[t.id] ?? 0) >= t.target && !taskState.claimed.includes(t.id),
+  ).length;
+  const signedToday = save.lastSignInDate === today;
 
   return (
     <div className="app">
@@ -426,14 +595,26 @@ export default function App() {
         </div>
 
         <div className="btn-row">
-          <button className="btn" onClick={() => setModal('howto')}>
+          <button className="btn" onClick={() => { setModal('howto'); sound.click(); }}>
             玩法
           </button>
-          <button className="btn" onClick={() => setModal('collection')}>
+          <button className="btn" onClick={() => { setModal('collection'); sound.click(); }}>
             图鉴
           </button>
           <button className="btn" onClick={togglePause}>
             {paused ? '继续' : '暂停'}
+          </button>
+        </div>
+
+        <div className="btn-row progress-row">
+          <button className="btn small" onClick={() => { setModal('achievements'); sound.click(); }}>
+            🏆 成就 {save.achievements.length}/{ACHIEVEMENTS.length}
+          </button>
+          <button className="btn small" onClick={() => { setModal('tasks'); sound.click(); }}>
+            📋 任务{claimableTasks > 0 ? ` · ${claimableTasks} 可领` : ''}
+          </button>
+          <button className="btn small" onClick={() => { setModal('checkin'); sound.click(); }}>
+            📅 签到{signedToday ? ` · 已签 ${save.signInStreak} 天` : ' · 未签'}
           </button>
         </div>
 
@@ -453,6 +634,24 @@ export default function App() {
         <div className="scene" ref={containerRef}>
           {!engineReady && !engineError && <div className="scene-loading">正在启动推币机…</div>}
           {engineError && <div className="scene-loading">3D 场景加载失败，请刷新重试</div>}
+          {burst && (
+            <div className="burst" key={burst.id} aria-hidden="true">
+              {Array.from({ length: 12 }).map((_, i) => {
+                const angle = (i / 12) * Math.PI * 2 + burst.seed * Math.PI;
+                const dist = 34 + (i % 4) * 12;
+                return (
+                  <span
+                    key={i}
+                    className="burst-particle"
+                    style={{
+                      ['--tx' as string]: `${Math.cos(angle) * dist}px`,
+                      ['--ty' as string]: `${Math.sin(angle) * dist - 30}px`,
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="slider-row">
@@ -527,11 +726,14 @@ export default function App() {
         </div>
 
         <div className="misc-row">
-          <button className="btn small" onClick={() => setModal('rules')}>
+          <button className="btn small" onClick={() => { setModal('rules'); sound.click(); }}>
             规则奖表
           </button>
           <button className="btn small" onClick={toggleSound}>
             声音：{save.settings.sound ? '开' : '关'}
+          </button>
+          <button className="btn small" onClick={toggleMusic}>
+            音乐：{save.settings.music ? '开' : '关'}
           </button>
           <button className="btn small" onClick={cycleQuality}>
             画面：{qualityLabel}
@@ -539,10 +741,24 @@ export default function App() {
           <button className="btn small" onClick={claimAdSupply} disabled={adRemain > 0}>
             {adRemain > 0 ? `广告补给 ${formatCountdown(adRemain)}` : '广告补给'}
           </button>
+          <label className="volume-ctl">
+            音量
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(save.settings.volume * 100)}
+              onChange={(e) => onVolumeChange(Number(e.target.value) / 100)}
+              aria-label="音量"
+            />
+          </label>
         </div>
 
         <div className="bottom-line">
-          能量 {save.energy} · 连击 {combo} · {mult}×
+          能量 {save.energy} ·{' '}
+          <span key={combo} className="combo-pop">
+            连击 {combo} · {mult}×
+          </span>
         </div>
         <div className="hint-line">
           {paused ? '已暂停：物理与自动投币均已停止。' : '拖动滑块选落点，推板会把金币推下前缘。'}
@@ -554,8 +770,13 @@ export default function App() {
       </div>
 
       {modal === 'howto' && <HowToModal onClose={() => setModal(null)} />}
-      {modal === 'collection' && <CollectionModal collected={save.collection} onClose={() => setModal(null)} />}
+      {modal === 'collection' && (
+        <CollectionModal collected={save.collection} giftCount={save.stats.giftsCollected} onClose={() => setModal(null)} />
+      )}
       {modal === 'rules' && <RulesModal onClose={() => setModal(null)} />}
+      {modal === 'achievements' && <AchievementsModal save={save} onClose={() => setModal(null)} />}
+      {modal === 'tasks' && <TasksModal save={save} onClaim={claimTask} onClose={() => setModal(null)} />}
+      {modal === 'checkin' && <CheckinModal save={save} onClaim={claimCheckin} onClose={() => setModal(null)} />}
     </div>
   );
 }
